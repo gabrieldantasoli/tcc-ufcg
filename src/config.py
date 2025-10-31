@@ -34,4 +34,4 @@ POSTPROCESS_FIX_TEXT = True       # usar ftfy para arrumar mojibake
 
 # Segmentação por página
 PAGE_SEGMENTED_OUTPUT = True
-PAGE_SEPARATOR = "-" * 30  # linha da faixa
+PAGE_SEPARATOR = "-" * 30

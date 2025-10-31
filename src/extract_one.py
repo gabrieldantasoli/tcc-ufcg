@@ -13,12 +13,15 @@ from .config import (
     DATA_DIR, DOCS_DIR, DEFAULT_ENCODING,
     USE_OCR, TESS_LANGS, FORCE_FULL_PAGE_OCR,
     PREFER_GPU, ENABLE_DL_LAYOUT,
-    OCR_ENGINE, EXTRA_LANGS, TESS_PSM, TESS_OEM,
+    OCR_ENGINE, EXTRA_LANGS,
     POSTPROCESS_FIX_TEXT,
+    PAGE_SEGMENTED_OUTPUT, PAGE_SEPARATOR,   # <-- NOVO
 )
 from .table_utils import export_tables
 from .accelerator import get_device
-from .config import POSTPROCESS_FIX_TEXT
+
+import tempfile
+from pypdf import PdfReader, PdfWriter
 
 @dataclass
 class ExtractionResult:
@@ -28,6 +31,71 @@ class ExtractionResult:
     txt_path: Path | None = None
     html_path: Path | None = None
     tables_count: int = 0
+
+def _page_header(n: int) -> str:
+    return f"{PAGE_SEPARATOR} Página {n} {PAGE_SEPARATOR}"
+
+def _export_text_by_pages(doc, strict_text: bool, *, pdf_path: Path, converter: DocumentConverter) -> str:
+    """
+    1) Tenta exportar página a página usando a API do Docling (doc.pages).
+    2) Se não der, usa fallback forçando 1 página por vez com pypdf + converter.
+    Sempre aplica _fix() em cada página e insere cabeçalho de página.
+    """
+    # Tentativa 1: API por página
+    if PAGE_SEGMENTED_OUTPUT:
+        pages = getattr(doc, "pages", None)
+        parts = []
+        if pages:
+            for idx, page in enumerate(pages, start=1):
+                page_md = None
+                for attr in ("export_to_markdown", "to_markdown", "markdown"):
+                    if hasattr(page, attr):
+                        try:
+                            fn = getattr(page, attr)
+                            page_md = fn(strict_text=strict_text) if callable(fn) else str(fn)
+                            break
+                        except Exception:
+                            page_md = None
+                if page_md is None:
+                    parts = []
+                    break
+                parts.append(_page_header(idx))
+                parts.append(_fix(page_md))
+            if parts:
+                return "\n\n".join(parts)
+
+    # Tentativa 2 (fallback): rodar 1 página por vez com pypdf
+    if PAGE_SEGMENTED_OUTPUT:
+        try:
+            reader = PdfReader(str(pdf_path))
+            total = len(reader.pages)
+            parts = []
+            with tempfile.TemporaryDirectory() as td:
+                tdir = Path(td)
+                for idx in range(total):
+                    # cria PDF temporário com 1 página
+                    writer = PdfWriter()
+                    writer.add_page(reader.pages[idx])
+                    one_page_pdf = tdir / f"page-{idx+1}.pdf"
+                    with one_page_pdf.open("wb") as fh:
+                        writer.write(fh)
+
+                    # converte essa página
+                    one_res = converter.convert(one_page_pdf)
+                    one_doc = one_res.document
+
+                    # exporta markdown/texto da página
+                    page_md = one_doc.export_to_markdown(strict_text=strict_text)
+                    parts.append(_page_header(idx + 1))
+                    parts.append(_fix(page_md))
+
+            if parts:
+                return "\n\n".join(parts)
+        except Exception:
+            pass  # se der algo ruim, cai no fallback final
+
+    # Fallback final: documento inteiro de uma vez
+    return _fix(doc.export_to_markdown(strict_text=strict_text))
 
 def _slugify(name: str) -> str:
     # tira extensão, espaços viram _, remove chars problemáticos
@@ -112,15 +180,16 @@ def extract_from_pdf(pdf_path: Path) -> ExtractionResult:
     doc.save_as_json(json_p, image_mode=ImageRefMode.PLACEHOLDER)
     doc.save_as_html(html_p, image_mode=ImageRefMode.EMBEDDED)
 
-    # Markdown com pós-processamento (UTF-8)
-    md_text = _fix(doc.export_to_markdown(strict_text=False))
+    # Markdown segmentado + pós-processamento
+    md_text = _export_text_by_pages(doc, strict_text=False, pdf_path=pdf_path, converter=converter)
     with md_p.open("w", encoding=DEFAULT_ENCODING, newline="\n") as f:
         f.write(md_text)
 
-    # Texto puro com pós-processamento (UTF-8)
-    txt_text = _fix(doc.export_to_markdown(strict_text=True))
+    # Texto puro segmentado + pós-processamento
+    txt_text = _export_text_by_pages(doc, strict_text=True, pdf_path=pdf_path, converter=converter)
     with txt_p.open("w", encoding=DEFAULT_ENCODING, newline="\n") as f:
         f.write(txt_text)
+
 
     out.json_path, out.md_path, out.html_path, out.txt_path = json_p, md_p, html_p, txt_p
 
