@@ -1,0 +1,8 @@
+docling>=2.58
+pandas>=2.1
+tabulate>=0.9
+python-dotenv>=1.0
+ftfy>=6.1          # conserta mojibake
+# se quiser GPU no OCR DL:
+torch>=2.3
+easyocr>=1.7
